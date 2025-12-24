@@ -1,0 +1,387 @@
+// Prisma Schema для Medical Management System
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Enum для ролей пользователей
+enum Role {
+  ADMIN
+  MEDICAL_STAFF
+  STAFF
+}
+
+// Enum для типа персонала
+enum PersonnelType {
+  GROUND_STAFF
+  FLIGHT_CREW
+}
+
+// Enum для статуса больничного листа
+enum SickLeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// Enum для статуса вебхука
+enum WebhookStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// Enum для типов полей в шаблоне
+enum FieldType {
+  TEXT
+  NUMBER
+  DATE
+  FILE
+  SELECT
+}
+
+// Enum для категорий полей карточки
+enum FieldCategory {
+  MEDICAL_DATA
+  ESMO
+}
+
+// Enum для статуса уведомлений
+enum NotificationStatus {
+  UNREAD
+  READ
+}
+
+// Enum для действий в аудит-логе
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  EXPORT
+  BACKUP
+}
+
+// Таблица пользователей системы
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  password      String
+  firstName     String
+  lastName      String
+  role          Role     @default(STAFF)
+  isActive      Boolean  @default(true)
+  refreshToken  String?
+  employeeId    String?  @unique
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Связи
+  employee      Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  notifications Notification[]
+  auditLogs     AuditLog[]
+  cardHistory   CardHistory[]
+
+  @@map("users")
+}
+
+// Таблица сотрудников, проходящих медосмотры
+model Employee {
+  id                String            @id @default(uuid())
+  firstName         String
+  lastName          String
+  middleName        String?
+  position          String?
+  department        String?
+  employeeNumber    String?           @unique
+  birthDate         DateTime?
+  phone             String?
+  email             String?
+  photoUrl          String?
+  personnelType     PersonnelType?
+  isActive          Boolean           @default(true)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  // Связи
+  user              User?
+  employeeCards     EmployeeCard[]
+  medicalSchedules  MedicalSchedule[]
+  sickLeaves        SickLeave[]
+
+  @@map("employees")
+}
+
+// Шаблон полей (создает администратор)
+model FieldTemplate {
+  id                 String              @id @default(uuid())
+  name               String
+  label              String
+  type               FieldType
+  isRequired         Boolean             @default(false)
+  order              Int
+  options            Json?               // Для SELECT - массив опций
+  placeholder        String?
+  defaultValue       String?
+  validationRules    Json?               // Правила валидации
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  // Связи
+  cardFields         CardField[]
+  cardTemplateFields CardTemplateField[]
+
+  @@map("field_templates")
+}
+
+// Карточка сотрудника (медицинская запись)
+model EmployeeCard {
+  id                  String          @id @default(uuid())
+  employeeId          String
+  employee            Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  cardTemplateId      String?
+  cardTemplate        CardTemplate?   @relation(fields: [cardTemplateId], references: [id], onDelete: SetNull)
+  examDate            DateTime        @default(now())
+  nextExamDate        DateTime?
+  frequencyCount      Int?            // Периодичность: N раз
+  frequencyYears      Int?            // Периодичность: в N лет
+  conclusion          String?
+  isFitForWork        Boolean?
+  notes               String?         // Примечания
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  // Связи
+  cardFields          CardField[]
+  uploadedFiles       UploadedFile[]
+  cardHistory         CardHistory[]
+  esmoIndicators      ESMOIndicator[]
+
+  @@map("employee_cards")
+}
+
+// Поля карточки (заполненные данные + доп. поля)
+model CardField {
+  id                String          @id @default(uuid())
+  employeeCardId    String
+  employeeCard      EmployeeCard    @relation(fields: [employeeCardId], references: [id], onDelete: Cascade)
+  fieldTemplateId   String?         // Null если это дополнительное поле
+  fieldTemplate     FieldTemplate?  @relation(fields: [fieldTemplateId], references: [id], onDelete: SetNull)
+
+  // Данные поля
+  fieldName         String          // Название поля
+  fieldType         FieldType
+  fieldValue        String?         // Значение поля
+  category          FieldCategory   @default(MEDICAL_DATA) // Категория поля
+  entryId           String?         // ID записи для группировки полей одного добавления
+  isCustomField     Boolean         @default(false) // Доп. поле от медперсонала
+  order             Int             @default(0)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@map("card_fields")
+}
+
+// Загруженные файлы
+model UploadedFile {
+  id                String        @id @default(uuid())
+  employeeCardId    String
+  employeeCard      EmployeeCard  @relation(fields: [employeeCardId], references: [id], onDelete: Cascade)
+  originalName      String
+  storedName        String
+  mimeType          String
+  size              Int
+  path              String
+  fieldName         String?       // К какому полю относится файл
+  createdAt         DateTime      @default(now())
+
+  @@map("uploaded_files")
+}
+
+// Таблица норм данных
+model MedicalNorm {
+  id              String   @id @default(uuid())
+  category        String   // Категория (например, "Общий анализ крови")
+  parameter       String   // Параметр (например, "Гемоглобин")
+  unit            String?  // Единица измерения (например, "г/л")
+  minValue        Float?   // Минимальное значение нормы
+  maxValue        Float?   // Максимальное значение нормы
+  referenceValue  String?  // Референсное значение (текстом)
+  description     String?  // Описание
+  ageGroup        String?  // Возрастная группа
+  gender          String?  // Пол (male/female/all)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("medical_norms")
+}
+
+// Расписание медосмотров
+model MedicalSchedule {
+  id              String   @id @default(uuid())
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  scheduledDate   DateTime
+  frequency       Int      @default(365) // Периодичность в днях (по умолчанию год)
+  isPassed        Boolean  @default(false)
+  notes           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("medical_schedules")
+}
+
+// Уведомления
+model Notification {
+  id          String              @id @default(uuid())
+  userId      String
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String
+  message     String
+  status      NotificationStatus  @default(UNREAD)
+  type        String              // Тип уведомления (MEDICAL_EXAM_DUE, etc.)
+  metadata    Json?               // Дополнительные данные
+  createdAt   DateTime            @default(now())
+
+  @@map("notifications")
+}
+
+// Аудит-лог (журнал действий)
+model AuditLog {
+  id          String      @id @default(uuid())
+  userId      String?
+  user        User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action      AuditAction
+  entityType  String      // Тип сущности (User, Employee, EmployeeCard, etc.)
+  entityId    String?     // ID сущности
+  details     Json?       // Детали действия
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime    @default(now())
+
+  @@map("audit_logs")
+}
+
+// История изменений карточек
+model CardHistory {
+  id              String        @id @default(uuid())
+  employeeCardId  String
+  employeeCard    EmployeeCard  @relation(fields: [employeeCardId], references: [id], onDelete: Cascade)
+  version         Int
+  action          String        @default("UPDATE") // CREATE, UPDATE, DELETE
+  changesSummary  String?       // Человеко-читаемое описание изменений
+  changedBy       String?       // ID пользователя
+  changedByUser   User?         @relation(fields: [changedBy], references: [id], onDelete: SetNull)
+  changes         Json          // Что изменилось
+  snapshot        Json          // Снимок всех данных на момент изменения
+  createdAt       DateTime      @default(now())
+
+  @@map("card_history")
+}
+
+// Показатели ЭСМО (специальные медицинские показатели)
+model ESMOIndicator {
+  id                      String       @id @default(uuid())
+  employeeCardId          String
+  employeeCard            EmployeeCard @relation(fields: [employeeCardId], references: [id], onDelete: Cascade)
+  bloodPressureSystolic   Int?
+  bloodPressureDiastolic  Int?
+  pulse                   Int?
+  height                  Float?
+  weight                  Float?
+  temperature             Float?
+  respirationRate         Int?
+  oxygenSaturation        Float?
+  bmi                     Float?        // Автоматически рассчитывается
+  notes                   String?
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  @@map("esmo_indicators")
+}
+
+// Шаблоны карточек (наборы полей)
+model CardTemplate {
+  id              String                @id @default(uuid())
+  name            String
+  description     String?
+  isActive        Boolean               @default(true)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  // Связи
+  templateFields  CardTemplateField[]
+  employeeCards   EmployeeCard[]
+
+  @@map("card_templates")
+}
+
+// Поля шаблонов карточек (связь шаблон-поле)
+model CardTemplateField {
+  id              String        @id @default(uuid())
+  cardTemplateId  String
+  cardTemplate    CardTemplate  @relation(fields: [cardTemplateId], references: [id], onDelete: Cascade)
+  fieldTemplateId String
+  fieldTemplate   FieldTemplate @relation(fields: [fieldTemplateId], references: [id], onDelete: Cascade)
+  order           Int           @default(0)
+  isRequired      Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+
+  @@unique([cardTemplateId, fieldTemplateId])
+  @@map("card_template_fields")
+}
+
+// Больничные листы
+model SickLeave {
+  id           String          @id @default(uuid())
+  employeeId   String
+  employee     Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  startDate    DateTime
+  endDate      DateTime
+  reason       String?
+  documentPath String?         // Путь к загруженному файлу
+  status       SickLeaveStatus @default(PENDING)
+  createdBy    String?
+  reviewedBy   String?
+  reviewedAt   DateTime?
+  reviewNotes  String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@map("sick_leaves")
+}
+
+// Логи вебхуков
+model WebhookLog {
+  id             String        @id @default(uuid())
+  notificationId String
+  url            String
+  payload        Json
+  status         WebhookStatus @default(PENDING)
+  attempts       Int           @default(0)
+  lastError      String?
+  sentAt         DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@map("webhook_logs")
+}
+
+// Настройки системы (кастомизация)
+model Settings {
+  id                String   @id @default(uuid())
+  sidebarLogo       String?  // Путь к логотипу в сайдбаре (180x50px)
+  favicon           String?  // Путь к фавикону (32x32px или 64x64px)
+  loginLogo         String?  // Путь к логотипу на странице логина (250x80px)
+  loginBackground   String?  // Путь к фону страницы логина (1920x1080px)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@map("settings")
+}
